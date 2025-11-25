@@ -1,4 +1,5 @@
 from flask import Flask, request, jsonify
+from flask_cors import CORS
 import os
 import cv2
 import numpy as np
@@ -9,6 +10,12 @@ import base64
 import csv
 
 app = Flask(__name__)
+# Habilita CORS para permitir requisições do frontend Next.js
+CORS(app, 
+     resources={r"/*": {"origins": "*"}},
+     supports_credentials=True,
+     allow_headers=["Content-Type", "Authorization"],
+     methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
 
 LOG_FILE = "access_log.csv"
 KNOWN_FACES = "known_faces.json"
@@ -42,16 +49,48 @@ def comparar_face(embedding, known_faces):
     melhor_nome = None
     maior_similaridade = 0.0
     for nome, dados in known_faces.items():
-        known_emb = np.array(dados["embedding"], dtype=np.float32)
-        similaridade = np.dot(embedding, known_emb)
-        if similaridade > maior_similaridade:
-            melhor_nome = nome
-            maior_similaridade = similaridade
+        # Suporta ambos os formatos:
+        # - Formato novo: {"embedding": [...]}
+        # - Formato antigo: {"centroid": [...], "samples": [...]}
+        if isinstance(dados, dict):
+            # Tenta primeiro "embedding" (formato novo), depois "centroid" (formato antigo)
+            known_emb_data = dados.get("embedding") or dados.get("centroid")
+            if known_emb_data is None:
+                continue
+            # Se for uma lista aninhada, pega o primeiro elemento
+            if isinstance(known_emb_data, list) and len(known_emb_data) > 0:
+                if isinstance(known_emb_data[0], list):
+                    known_emb_data = known_emb_data[0]
+        else:
+            # Se dados não é um dict, assume que é diretamente a lista
+            known_emb_data = dados
+        
+        try:
+            known_emb = np.array(known_emb_data, dtype=np.float32)
+            similaridade = np.dot(embedding, known_emb)
+            if similaridade > maior_similaridade:
+                melhor_nome = nome
+                maior_similaridade = similaridade
+        except (ValueError, TypeError) as e:
+            print(f"⚠️ Erro ao processar {nome}: {e}")
+            continue
+    
     return melhor_nome, maior_similaridade
 
-@app.route("/analise", methods=["POST"])
+# Handler para requisições OPTIONS (CORS preflight)
+@app.after_request
+def after_request(response):
+    response.headers.add('Access-Control-Allow-Origin', '*')
+    response.headers.add('Access-Control-Allow-Headers', 'Content-Type,Authorization')
+    response.headers.add('Access-Control-Allow-Methods', 'GET,PUT,POST,DELETE,OPTIONS')
+    return response
+
+@app.route("/analise", methods=["POST", "OPTIONS"])
 def analise():
     """Recebe uma imagem e verifica se o rosto está cadastrado."""
+    if request.method == 'OPTIONS':
+        return '', 200
+    
     data = request.get_json()
     imagem_b64 = data.get("imagem")
 
@@ -87,9 +126,12 @@ def analise():
     }), 200
 
 
-@app.route("/cadastro", methods=["POST"])
+@app.route("/cadastro", methods=["POST", "OPTIONS"])
 def cadastro():
     """Cadastra uma nova pessoa com nome e imagem."""
+    if request.method == 'OPTIONS':
+        return '', 200
+    
     data = request.get_json()
     nome = data.get("nome")
     imagem_b64 = data.get("imagem")
